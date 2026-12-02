@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>STM32 温湿度监测</title>
+<style>
+  :root {
+    --bg: #070b12;
+    --panel: rgba(16, 27, 43, .88);
+    --line: rgba(80, 210, 255, .22);
+    --cyan: #46e0ff;
+    --green: #4ade80;
+    --yellow: #fbbf24;
+    --red: #fb7185;
+    --text: #e6f1ff;
+    --muted: #89a3bf;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; color: var(--text);
+    background:
+      radial-gradient(900px 500px at 15% -10%, rgba(70,224,255,.16), transparent 60%),
+      radial-gradient(700px 500px at 110% 20%, rgba(74,222,128,.10), transparent 60%),
+      var(--bg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 22px 16px 40px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:18px; }
+  h1 { font-size: 20px; letter-spacing: .08em; margin:0; }
+  .pill { padding:6px 12px; border-radius:999px; font-size:13px; border:1px solid var(--line); background:#0d1726; }
+  .ok { color:var(--green); } .warn { color:var(--yellow); } .bad { color:var(--red); } .sim { color:var(--cyan); }
+  .grid { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:14px; }
+  .card {
+    background:var(--panel); border:1px solid var(--line); border-radius:18px;
+    padding:18px; box-shadow: 0 18px 50px rgba(0,0,0,.35);
+  }
+  .label { color:var(--muted); font-size:13px; letter-spacing:.12em; }
+  .value { font-size: clamp(46px, 11vw, 88px); font-weight:700; line-height:1.05; margin-top:8px; }
+  .unit { font-size:20px; color:var(--muted); margin-left:4px; }
+  .meta { margin-top:16px; color:var(--muted); font-size:13px; line-height:1.8; }
+  .row { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  canvas { width:100%; height:220px; display:block; margin-top:10px; }
+  button {
+    width:100%; margin-top:14px; padding:14px 18px; border:0; border-radius:14px;
+    background:linear-gradient(135deg, #1ea9d0, #4ade80); color:#04121c;
+    font-weight:800; font-size:16px; cursor:pointer;
+  }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+  .foot { color:var(--muted); font-size:12px; margin-top:14px; line-height:1.7; }
+  @media (max-width: 640px) { .grid { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>STM32 · 温湿度网关</h1>
+    <span id="status" class="pill">连接中…</span>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <div class="label">温度 TEMPERATURE</div>
+      <div class="value"><span id="temp">--</span><span class="unit">°C</span></div>
+      <div class="meta" id="devtime">设备时间：--</div>
+    </section>
+    <section class="card">
+      <div class="label">湿度 HUMIDITY</div>
+      <div class="value"><span id="hum">--</span><span class="unit">%</span></div>
+      <div class="meta" id="recvtime">接收时间：--</div>
+    </section>
+  </div>
+
+  <section class="card" style="margin-top:14px">
+    <div class="row">
+      <div class="label">趋势 · 最近 60 个有效样本</div>
+      <div class="meta" id="age">数据新鲜度：--</div>
+    </div>
+    <canvas id="trend"></canvas>
+    <button id="sync">校时（使用电脑本地时间）</button>
+    <div class="meta" id="syncmsg">校时状态：未发送</div>
+  </section>
+
+  <div class="foot" id="foot">每 1 秒读取上位机缓存；HTTP 202 仅表示已排队，收到 TIME 确认后才算成功。</div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const statusEl = $('status');
+let lastSyncStatus = '';
+
+function setStatus(s) {
+  const map = {
+    ok: ['正常', 'ok'], stale: ['数据过期', 'warn'], sensor_error: ['传感器异常', 'bad'],
+    disconnected: ['设备断开', 'bad'], simulated: ['软件模拟（不可用于实板验收）', 'sim']
+  };
+  const [text, cls] = map[s] || [s || '未知', 'warn'];
+  statusEl.textContent = text;
+  statusEl.className = 'pill ' + cls;
+}
+
+function draw(history) {
+  const c = $('trend'), ctx = c.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+  ctx.scale(dpr, dpr);
+  const w = c.clientWidth, h = c.clientHeight;
+  ctx.clearRect(0,0,w,h);
+  ctx.strokeStyle = 'rgba(80,210,255,.16)'; ctx.lineWidth = 1;
+  for (let i=1;i<5;i++) { const y=h*i/5; ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(w,y); ctx.stroke(); }
+  const data = history.slice(-60);
+  if (data.length < 2) return;
+  const temps = data.map(d=>d.temp), hums = data.map(d=>d.hum);
+  const lo = Math.min(...temps, ...hums) - 2, hi = Math.max(...temps, ...hums) + 2;
+  function line(vals, color) {
+    ctx.beginPath();
+    vals.forEach((v,i)=>{
+      const x = i*(w/(vals.length-1));
+      const y = h - (v-lo)/(hi-lo)*h;
+      i ? ctx.lineTo(x,y) : ctx.moveTo(x,y);
+    });
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
+  }
+  line(temps, '#46e0ff'); line(hums, '#4ade80');
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/data', {cache:'no-store'});
+    const j = await r.json();
+    setStatus(j.status);
+    $('temp').textContent = j.latest ? j.latest.temp : '--';
+    $('hum').textContent = j.latest ? j.latest.hum : '--';
+    $('devtime').textContent = '设备时间：' + (j.latest ? j.latest.device_time : '--');
+    $('recvtime').textContent = '接收时间：' + (j.latest ? j.latest.received_at : '--');
+    $('age').textContent = '数据新鲜度：' + (j.age_seconds === null ? '--' : j.age_seconds + ' 秒');
+    $('foot').textContent = `端口 ${j.port || '--'} · ${j.baud || '--'} bps · ${j.simulated ? '软件模拟' : '真实串口'} · 历史 ${j.history.length}/180`;
+    $('syncmsg').textContent = '校时状态：' + (j.sync.last_result || j.sync.status || '未发送');
+    draw(j.history || []);
+  } catch (e) {
+    setStatus('disconnected');
+    $('syncmsg').textContent = '校时状态：服务不可用';
+  }
+}
+
+$('sync').onclick = async () => {
+  $('sync').disabled = true;
+  try {
+    const r = await fetch('/api/sync', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    const j = await r.json();
+    $('syncmsg').textContent = `校时状态：${r.status} ${j.status}（等待设备确认）`;
+  } catch (e) {
+    $('syncmsg').textContent = '校时状态：服务不可用';
+  }
+  setTimeout(()=>{ $('sync').disabled = false; refresh(); }, 600);
+};
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

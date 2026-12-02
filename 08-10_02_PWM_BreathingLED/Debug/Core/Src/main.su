@@ -1,0 +1,9 @@
+../Core/Src/main.c:103:13:pwm_set	16	static
+../Core/Src/main.c:109:13:led_mode_enter	16	static
+../Core/Src/main.c:141:13:key_scan	24	static,ignoring_inline_asm
+../Core/Src/main.c:209:13:effect_update	24	static
+../Core/Src/main.c:264:6:HAL_TIM_PeriodElapsedCallback	16	static
+../Core/Src/main.c:273:6:HAL_GPIO_EXTI_Callback	16	static
+../Core/Src/main.c:287:5:main	16	static
+../Core/Src/main.c:355:6:SystemClock_Config	88	static
+../Core/Src/main.c:404:6:Error_Handler	4	static,ignoring_inline_asm
